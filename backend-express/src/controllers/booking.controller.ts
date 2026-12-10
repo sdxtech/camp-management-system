@@ -7,6 +7,7 @@ import {
 } from "../generated/prisma/client.js";
 import * as XLSX from "xlsx";
 import argon2 from "argon2";
+import { randomBytes } from "node:crypto";
 
 import { prisma } from "../lib/prisma.js";
 import type { AuthRequest } from "../middleware/auth.middleware.js";
@@ -18,6 +19,8 @@ import {
   MAX_PAGE_SIZE,
   auditBooking,
   createBookingEvent,
+  deleteBookingDependents,
+  getInitialBookingStatus,
   getSiteBedFilter,
   getSiteBookingFilter,
   getSiteDateRange,
@@ -64,6 +67,7 @@ const BOOKING_IMPORT_STATUSES = new Set<BookingStatus>([
   BookingStatus.CONFIRMED,
   BookingStatus.IN_HOUSE,
   BookingStatus.HOME_LEAVE,
+  BookingStatus.CHECKED_OUT,
   BookingStatus.CANCELLED,
   BookingStatus.ARCHIVED,
 ]);
@@ -540,7 +544,24 @@ export async function listBookings(
         return;
       }
 
-      where.status = requestedStatus as BookingStatus;
+      if (requestedStatus === BookingStatus.OVERDUE) {
+        const todayStart = getSiteDateRange(new Date().toISOString().slice(0, 10))!.start;
+        const existingAnd = where.AND;
+        where.AND = [
+          ...(Array.isArray(existingAnd)
+            ? existingAnd
+            : existingAnd
+              ? [existingAnd]
+              : []),
+          {
+            status: { in: [BookingStatus.IN_HOUSE, BookingStatus.OVERDUE] },
+            endedAt: { lt: todayStart },
+            checkedOutAt: null,
+          },
+        ];
+      } else {
+        where.status = requestedStatus as BookingStatus;
+      }
     }
 
     if (req.query.startedAtFrom || req.query.startedAtTo) {
@@ -595,7 +616,15 @@ export async function listBookings(
         return;
       }
       where.startedAt = { lt: overlapEnd };
-      where.endedAt = { gt: overlapStart };
+      where.OR = [
+        { endedAt: { gt: overlapStart } },
+        { checkedOutAt: { gte: overlapStart } },
+        {
+          status: { in: [BookingStatus.IN_HOUSE, BookingStatus.HOME_LEAVE] },
+          checkedOutAt: null,
+          endedAt: { lte: new Date() },
+        },
+      ];
     }
 
     if (req.query.residentId) {
@@ -880,6 +909,22 @@ export async function exportBookingsToExcel(
       sendError(res, 400, "Invalid booking status filter.");
       return;
     }
+    const selectedStatuses = statusInput.filter((status) => status !== BookingStatus.OVERDUE);
+    const overdueDateRange = getSiteDateRange(new Date().toISOString().slice(0, 10));
+    const statusFilter: Prisma.BookingWhereInput | null = statusInput.includes(BookingStatus.OVERDUE)
+      ? {
+          OR: [
+            ...(selectedStatuses.length ? [{ status: { in: selectedStatuses as BookingStatus[] } }] : []),
+            {
+              status: { in: [BookingStatus.IN_HOUSE, BookingStatus.OVERDUE] },
+              endedAt: { lt: overdueDateRange!.start },
+              checkedOutAt: null,
+            },
+          ],
+        }
+      : selectedStatuses.length
+        ? { status: { in: selectedStatuses as BookingStatus[] } }
+        : null;
 
     const residentFilters: Prisma.ResidentWhereInput = {};
     const residentName = getParam("residentName", "resident_name", "name");
@@ -1025,7 +1070,7 @@ export async function exportBookingsToExcel(
       ...(startedAtFilter ? [{ startedAt: startedAtFilter }] : []),
       ...(checkedInAtFilter ? [{ checkedInAt: checkedInAtFilter }] : []),
       ...(checkedOutAtFilter ? [{ checkedOutAt: checkedOutAtFilter }] : []),
-      ...(statusInput.length ? [{ status: { in: statusInput as BookingStatus[] } }] : []),
+      ...(statusFilter ? [statusFilter] : []),
       ...(Object.keys(residentFilters).length
         ? [{ resident: residentFilters }]
         : []),
@@ -1410,13 +1455,15 @@ export async function createBooking(
         });
       }
 
+      // Manual bookings always require an explicit frontdesk check-in.
+      const initialStatus = BookingStatus.CONFIRMED;
       const booking = await tx.booking.create({
         data: {
           residentId,
           bedId,
           startedAt,
           endedAt,
-          status: BookingStatus.CONFIRMED,
+          status: initialStatus,
           notes:
             typeof notes === "string" && notes.trim()
               ? notes.trim()
@@ -1436,12 +1483,13 @@ export async function createBooking(
         bookingId: booking.id,
         actorUserId: req.userId!,
         action: "booking_created",
-        description: "Booking confirmed by receptionist.",
+        description: `Booking created with status ${initialStatus}.`,
         metadata: {
           residentId,
           bedId,
           startedAt: startedAt.toISOString(),
           endedAt: endedAt.toISOString(),
+          status: initialStatus,
         },
       });
 
@@ -1607,7 +1655,7 @@ async function importBookings(
       };
     });
     const requiredHeaders = allowNewResidents
-      ? ["fullname", "email", "password", "gender", "phone", "sitename", "locationname", "floorname", "roomname", "bedname", "started_at", "ended_at"]
+      ? ["fullname", "email", "gender", "sitename", "locationname", "floorname", "roomname", "bedname", "started_at", "ended_at"]
       : ["email", "locationname", "floorname", "roomname", "bedname", "started_at", "ended_at"];
     const headers = new Set(Object.keys(rawRows[0]).map(normalizeHeader));
     const missingHeaders = requiredHeaders.filter((header) => !headers.has(header));
@@ -1623,7 +1671,7 @@ async function importBookings(
       if (!row.email || !isValidEmail(row.email)) issue("A valid email is required.");
       if (!row.locationName || !row.floorName || !row.roomName || !row.bedName) issue("locationName, floorName, roomName, and bedName are required.");
       if (!row.startedAt || !row.endedAt || row.startedAt >= row.endedAt) issue("Valid started_at and ended_at dates are required; ended_at must be after started_at.");
-      if (!BOOKING_IMPORT_STATUSES.has(row.status)) issue("status must be CONFIRMED, IN_HOUSE, HOME_LEAVE, CANCELLED, or ARCHIVED.");
+      if (!BOOKING_IMPORT_STATUSES.has(row.status)) issue("status must be CONFIRMED, IN_HOUSE, HOME_LEAVE, CHECKED_OUT, CANCELLED, or ARCHIVED.");
       if (row.email && seenEmails.has(row.email)) issue("Duplicate email in this Excel file.");
       if (row.email) seenEmails.add(row.email);
     });
@@ -1662,10 +1710,9 @@ async function importBookings(
       if (!user && !allowNewResidents) errors.push({ row: row.row, fullName: row.fullName, message: "No existing resident account was found for this email." });
       if (!user && allowNewResidents) {
         if (!row.fullName) errors.push({ row: row.row, fullName: row.fullName, message: "fullName is required for a new resident." });
-        if (!row.phone) errors.push({ row: row.row, fullName: row.fullName, message: "phone is required for a new resident." });
         if (!row.gender) errors.push({ row: row.row, fullName: row.fullName, message: "gender must be MALE, FEMALE, or OTHER for a new resident." });
         if (!row.siteName) errors.push({ row: row.row, fullName: row.fullName, message: "siteName is required for a new resident." });
-        if (row.password.length < 8) errors.push({ row: row.row, fullName: row.fullName, message: "A password of at least 8 characters is required for a new resident account." });
+        if (row.password && row.password.length < 8) errors.push({ row: row.row, fullName: row.fullName, message: "A password must be at least 8 characters when provided." });
       }
       const bedKey = rowBedKeyFor(row);
       const matches = bedsByKey.get(bedKey) ?? [];
@@ -1686,12 +1733,12 @@ async function importBookings(
         const bed = (bedsByKey.get(bedKey) ?? [])[0];
         let residentId = usersByEmail.get(row.email)?.resident?.id;
         if (!residentId && allowNewResidents) {
-          const password = await argon2.hash(row.password, { type: argon2.argon2id });
+          const password = await argon2.hash(row.password || randomBytes(32).toString("hex"), { type: argon2.argon2id });
           const user = await tx.user.create({
             data: {
               email: row.email, password, isActive: true,
               resident: { create: {
-                siteId: bed.room.floor.location.siteId, fullName: row.fullName, phone: row.phone,
+                siteId: bed.room.floor.location.siteId, fullName: row.fullName, phone: row.phone || null,
                 gender: row.gender!, nationality: row.nationality || null, mealType: row.mealType || null,
                 company: row.company || null, department: row.department || null, title: row.title || null,
               } },
@@ -1705,12 +1752,26 @@ async function importBookings(
         if (conflict) throw Object.assign(new Error(conflict), { importRow: row.row });
         const residentConflict = await validateResidentBookingDates(tx, { residentId, startedAt: row.startedAt!, endedAt: row.endedAt! });
         if (residentConflict) throw Object.assign(new Error(residentConflict), { importRow: row.row });
+        const initialStatus = row.status === BookingStatus.CANCELLED || row.status === BookingStatus.ARCHIVED
+          ? row.status
+          : getInitialBookingStatus(row.startedAt!, row.endedAt!);
         const booking = await tx.booking.create({
-          data: { residentId, bedId: bed.id, startedAt: row.startedAt!, endedAt: row.endedAt!, status: row.status, notes: row.notes || null },
+          data: {
+            residentId,
+            bedId: bed.id,
+            startedAt: row.startedAt!,
+            endedAt: row.endedAt!,
+            status: initialStatus,
+            ...(initialStatus === BookingStatus.IN_HOUSE || initialStatus === BookingStatus.CHECKED_OUT
+              ? { checkedInAt: row.startedAt! }
+              : {}),
+            ...(initialStatus === BookingStatus.CHECKED_OUT ? { checkedOutAt: row.endedAt! } : {}),
+            notes: row.notes || null,
+          },
           select: { id: true, bookingNumber: true, resident: { select: { fullName: true } } },
         });
         await refreshBedStatus(tx, bed.id);
-        await createBookingEvent(tx, { bookingId: booking.id, actorUserId: req.userId!, action: "booking_created", description: `Booking imported from Excel with status ${row.status}.`, metadata: { residentId, bedId: bed.id, startedAt: row.startedAt!.toISOString(), endedAt: row.endedAt!.toISOString(), status: row.status } });
+        await createBookingEvent(tx, { bookingId: booking.id, actorUserId: req.userId!, action: "booking_created", description: `Booking imported from Excel with status ${initialStatus}.`, metadata: { residentId, bedId: bed.id, startedAt: row.startedAt!.toISOString(), endedAt: row.endedAt!.toISOString(), status: initialStatus } });
         imported.push(booking);
       }
       return imported;
@@ -2611,6 +2672,7 @@ export async function updateBooking(
         startedAt: targetStartedAt,
         endedAt: targetEndedAt,
         excludeBookingId: before.id,
+        skipBedStatusCheck: targetBedId === before.bedId,
       });
       if (conflict) {
         throw Object.assign(new Error(conflict), { statusCode: 409 });
@@ -2742,6 +2804,7 @@ export async function extendBooking(
         startedAt: booking.startedAt,
         endedAt: newEndedAt,
         excludeBookingId: booking.id,
+        skipBedStatusCheck: true,
       });
 
       if (conflict) {
@@ -3109,6 +3172,177 @@ export async function sendNearEndReminder(
   } catch (error) {
     console.error("Send near-end reminder error:", error);
     sendError(res, 500, "Failed to send near-end reminder.");
+  }
+}
+
+export async function deleteBooking(
+  req: AuthRequest,
+  res: Response
+): Promise<void> {
+  const actor = await getActorOrRespond(req, res);
+  if (!actor) return;
+
+  try {
+    const booking = await prisma.$transaction(async (tx) => {
+      const existing = await tx.booking.findFirst({
+        where: {
+          id: req.params.id as string,
+          ...getSiteBookingFilter(actor),
+        },
+        select: {
+          id: true,
+          bookingNumber: true,
+          bedId: true,
+          resident: { select: { fullName: true } },
+        },
+      });
+
+      if (!existing) {
+        throw Object.assign(new Error("Booking not found."), {
+          statusCode: 404,
+        });
+      }
+
+      await deleteBookingDependents(tx, [existing.id]);
+      await tx.booking.delete({ where: { id: existing.id } });
+      await refreshBedStatus(tx, existing.bedId);
+
+      return existing;
+    });
+
+    await auditActor(req, actor, {
+      action: "delete",
+      resource: "booking",
+      resourceId: booking.bookingNumber,
+      description: `Booking ${booking.bookingNumber} permanently deleted.`,
+      before: booking,
+    });
+
+    await notifyActor(req, {
+      title: "Booking deleted",
+      message: `Booking ${booking.bookingNumber} for ${booking.resident.fullName} was permanently deleted.`,
+      type: "WARNING",
+    });
+
+    res.status(200).json({ message: "Booking deleted successfully." });
+  } catch (error) {
+    const statusCode =
+      typeof error === "object" &&
+      error !== null &&
+      "statusCode" in error &&
+      typeof error.statusCode === "number"
+        ? error.statusCode
+        : 0;
+
+    if (statusCode) {
+      sendError(res, statusCode, (error as Error).message);
+      return;
+    }
+
+    console.error("Delete booking error:", error);
+    sendError(res, 500, "Failed to delete booking.");
+  }
+}
+
+export async function bulkDeleteBookings(
+  req: AuthRequest,
+  res: Response
+): Promise<void> {
+  const actor = await getActorOrRespond(req, res);
+  if (!actor) return;
+
+  try {
+    const rawIds = Array.isArray(req.body?.ids) ? req.body.ids : [];
+    const ids = [
+      ...new Set<string>(
+        rawIds.filter(
+          (id: unknown): id is string =>
+            typeof id === "string" && id.trim().length > 0,
+        ),
+      ),
+    ];
+
+    if (!ids.length) {
+      sendError(res, 400, "Select at least one booking to delete.");
+      return;
+    }
+
+    if (ids.length > MAX_PAGE_SIZE) {
+      sendError(
+        res,
+        400,
+        `A maximum of ${MAX_PAGE_SIZE} bookings can be deleted at once.`,
+      );
+      return;
+    }
+
+    const bookings = await prisma.$transaction(async (tx) => {
+      const existing = await tx.booking.findMany({
+        where: {
+          id: { in: ids },
+          ...getSiteBookingFilter(actor),
+        },
+        select: {
+          id: true,
+          bookingNumber: true,
+          bedId: true,
+          resident: { select: { fullName: true } },
+        },
+      });
+
+      if (existing.length !== ids.length) {
+        throw Object.assign(
+          new Error("One or more bookings were not found."),
+          { statusCode: 404 },
+        );
+      }
+
+      const bookingIds = existing.map((booking) => booking.id);
+
+      await deleteBookingDependents(tx, bookingIds);
+      await tx.booking.deleteMany({ where: { id: { in: bookingIds } } });
+
+      const bedIds = [...new Set(existing.map((booking) => booking.bedId))];
+      for (const bedId of bedIds) {
+        await refreshBedStatus(tx, bedId);
+      }
+
+      return existing;
+    });
+
+    await auditActor(req, actor, {
+      action: "delete",
+      resource: "booking",
+      description: `${bookings.length} bookings permanently deleted.`,
+      before: bookings,
+    });
+
+    await notifyActor(req, {
+      title: "Bookings deleted",
+      message: `${bookings.length} bookings were permanently deleted.`,
+      type: "WARNING",
+    });
+
+    res.status(200).json({
+      message: `${bookings.length} bookings deleted successfully.`,
+      deleted: bookings.length,
+    });
+  } catch (error) {
+    const statusCode =
+      typeof error === "object" &&
+      error !== null &&
+      "statusCode" in error &&
+      typeof error.statusCode === "number"
+        ? error.statusCode
+        : 0;
+
+    if (statusCode) {
+      sendError(res, statusCode, (error as Error).message);
+      return;
+    }
+
+    console.error("Bulk delete bookings error:", error);
+    sendError(res, 500, "Failed to delete bookings.");
   }
 }
 

@@ -1538,6 +1538,19 @@ textarea,
   white-space: nowrap;
 }
 
+.office-table .table-col-check {
+  width: 44px;
+  text-align: center;
+}
+
+.table-checkbox {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--brand-nav);
+  cursor: pointer;
+}
+
 .office-table thead th {
   position: sticky;
   top: 0;
@@ -1706,6 +1719,12 @@ textarea,
   color: #ffffff;
 }
 
+.booking-status--overdue {
+  background-color: var(--brand-danger-soft);
+  color: var(--brand-danger);
+  border: 1px solid var(--brand-danger);
+}
+
 .booking-status--checked-in {
   background-color: var(--brand-nav);
   color: #ffffff;
@@ -1846,6 +1865,69 @@ textarea,
   flex-wrap: wrap;
 
   gap: 8px;
+}
+
+/*
+ * Room management toolbar keeps filters, the view toggle
+ * and the action buttons compact enough to share one row.
+ */
+
+.room-toolbar {
+  gap: 8px;
+}
+
+.room-toolbar .bookings-toolbar__filters {
+  gap: 6px;
+}
+
+.room-toolbar .bookings-toolbar__filters .history-search {
+  flex: 1 1 70px;
+
+  min-width: 70px;
+  max-width: 220px;
+
+  height: 36px;
+
+  padding: 0 10px;
+}
+
+.room-toolbar .calendar-date-filter {
+  flex: 0 1 auto;
+
+  min-width: 84px;
+  max-width: 112px;
+}
+
+.room-toolbar .calendar-date-filter span {
+  font-size: 10px;
+  line-height: 13px;
+}
+
+.room-toolbar .calendar-date-filter input,
+.room-toolbar .calendar-date-filter select {
+  width: 100%;
+}
+
+.room-toolbar .bookings-toolbar__actions {
+  gap: 6px;
+}
+
+.room-toolbar .frontdesk-segments {
+  height: 36px;
+
+  padding: 2px;
+}
+
+.room-toolbar .frontdesk-segment {
+  height: 30px;
+
+  padding: 0 10px;
+}
+
+.room-toolbar .btn {
+  height: 36px;
+
+  padding: 0 9px;
 }
 
 /* Frontdesk segments */
@@ -3701,6 +3783,18 @@ textarea,
   background: var(--status-in_house-border);
 }
 
+.booking-overdue {
+  border: 2px solid var(--brand-danger);
+}
+
+.booking-block--overdue {
+  border-color: var(--brand-danger);
+}
+
+.booking-overdue::before {
+  background: var(--brand-danger);
+}
+
 .booking-home_leave {
   background: var(--status-checked_out-bg);
   color: var(--status-checked_out-fg);
@@ -3818,6 +3912,51 @@ textarea,
 }
 
 .booking-allocated:hover {
+  transform: none;
+
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+
+  z-index: auto;
+}
+
+.booking-home-leave {
+  background: var(--status-checked_out-bg);
+  color: var(--status-checked_out-fg);
+
+  border-color: var(--status-home_leave-border);
+
+  padding: 0;
+
+  overflow: visible;
+
+  cursor: default;
+}
+
+.booking-home-leave__label {
+  position: sticky;
+  left: calc(var(--room-width) + 9px);
+
+  z-index: 5;
+
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+
+  width: max-content;
+  max-width: 260px;
+
+  padding: 0 6px;
+
+  background: var(--status-checked_out-bg);
+
+  box-sizing: border-box;
+}
+
+.booking-home-leave::before {
+  background: var(--status-home_leave-border);
+}
+
+.booking-home-leave:hover {
   transform: none;
 
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
@@ -4062,6 +4201,12 @@ textarea,
   background: var(--status-in_house-bg);
   color: var(--status-in_house-fg);
   border-color: var(--status-in_house-border);
+}
+
+.tooltip-status--overdue {
+  background: var(--brand-danger-soft);
+  color: var(--brand-danger);
+  border-color: var(--brand-danger);
 }
 
 .tooltip-status--confirmed {
@@ -5013,6 +5158,53 @@ textarea,
 
 .import-template .btn {
   text-decoration: none;
+}
+
+.import-fields {
+  display: flex;
+  flex-direction: column;
+
+  gap: 6px;
+
+  padding: 10px 12px;
+
+  border: 1px solid var(--brand-soft);
+  border-radius: 8px;
+}
+
+.import-fields__group {
+  display: flex;
+  align-items: flex-start;
+
+  gap: 8px;
+}
+
+.import-fields__label {
+  flex: 0 0 64px;
+
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 18px;
+
+  color: var(--brand-bold);
+}
+
+.import-fields__list {
+  margin: 0;
+
+  font-size: 12px;
+  line-height: 18px;
+
+  color: #475569;
+}
+
+.import-fields__note {
+  margin: 2px 0 0;
+
+  font-size: 12px;
+  line-height: 18px;
+
+  color: #475569;
 }
 
 .import-file {

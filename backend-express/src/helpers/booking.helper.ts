@@ -24,6 +24,23 @@ export const IN_HOUSE_STATUSES: BookingStatus[] = [
   BookingStatus.HOME_LEAVE,
 ];
 
+export function getInitialBookingStatus(
+  startedAt: Date,
+  endedAt: Date,
+  now = new Date(),
+): BookingStatus {
+  const dateKey = (date: Date) => Date.UTC(
+    date.getUTCFullYear(),
+    date.getUTCMonth(),
+    date.getUTCDate(),
+  );
+  const today = dateKey(now);
+
+  if (today < dateKey(startedAt)) return BookingStatus.CONFIRMED;
+  if (today > dateKey(endedAt)) return BookingStatus.CHECKED_OUT;
+  return BookingStatus.IN_HOUSE;
+}
+
 export const DEFAULT_PAGE_SIZE = 20;
 export const MAX_PAGE_SIZE = 100;
 
@@ -224,6 +241,22 @@ export async function createBookingEvent(
   });
 }
 
+export async function deleteBookingDependents(
+  tx: Prisma.TransactionClient,
+  bookingIds: string[]
+): Promise<void> {
+  if (!bookingIds.length) return;
+
+  const where = { bookingId: { in: bookingIds } };
+
+  await tx.bookingChangeRequest.deleteMany({ where });
+  await tx.feedbackToken.deleteMany({ where });
+  await tx.bookingRating.deleteMany({ where });
+  await tx.complaint.deleteMany({ where });
+  await tx.homeLeave.deleteMany({ where });
+  await tx.bookingEvent.deleteMany({ where });
+}
+
 export async function validateBookingDates(
   tx: Prisma.TransactionClient,
   input: {
@@ -231,10 +264,22 @@ export async function validateBookingDates(
     startedAt: Date;
     endedAt: Date;
     excludeBookingId?: string;
+    skipBedStatusCheck?: boolean;
   }
 ): Promise<string | null> {
   if (input.startedAt >= input.endedAt) {
     return "The end date must be after the start date.";
+  }
+
+  if (!input.skipBedStatusCheck) {
+    const bed = await tx.bed.findUnique({
+      where: { id: input.bedId },
+      select: { status: true },
+    });
+
+    if (bed?.status === BedStatus.HOME_LEAVE) {
+      return "This bed is on home leave and cannot be booked for any dates until the resident returns.";
+    }
   }
 
   const conflict = await tx.booking.findFirst({

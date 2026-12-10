@@ -167,6 +167,10 @@ const permissions = [
     description: "create and update residents",
   },
   {
+    name: "resident.delete",
+    description: "permanently delete residents",
+  },
+  {
     name: "employees.assign_roles",
     description: "Assign roles to employees",
   },
@@ -197,6 +201,10 @@ const permissions = [
   {
     name:"bookings.export",
     description:"export bookings in excel/csv"
+  },
+  {
+    name:"bookings.delete",
+    description:"hard delete bookings"
   },
   {
     name:"home-leave.export",
