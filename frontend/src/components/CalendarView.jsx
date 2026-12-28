@@ -85,6 +85,13 @@ function statusLabel(status) {
   return STATUS_META[normalizeStatus(status)].label;
 }
 
+function guestBadgeLabel(booking, fallback = "Unknown Guest") {
+  const name = booking?.guest?.name || fallback;
+  const company = booking?.guest?.company;
+
+  return company ? `${name} (${company})` : name;
+}
+
 function parseDate(dateStr) {
   if (!dateStr) return null;
 
@@ -157,6 +164,33 @@ function formatVisibleDate(date) {
   });
 }
 
+function clampMovePreview(container, left, top, width) {
+  if (!container) return { left, top, width };
+
+  const rect = container.getBoundingClientRect();
+  const clampedWidth = Math.min(width, rect.width);
+  const maxLeft = Math.max(rect.left, rect.left + rect.width - clampedWidth);
+  const maxTop = Math.max(rect.top, rect.top + rect.height - 38);
+
+  return {
+    left: Math.max(rect.left, Math.min(left, maxLeft)),
+    top: Math.max(rect.top, Math.min(top, maxTop)),
+    width: clampedWidth,
+  };
+}
+
+function getDateMarkerLeft(dateStr, rangeStart, dateCount) {
+  if (!dateStr || dateCount === 0) return null;
+
+  const index = dayCount(rangeStart, dateStr);
+
+  if (!Number.isFinite(index) || index < 0 || index >= dateCount) {
+    return null;
+  }
+
+  return index * DAY_WIDTH;
+}
+
 function bookingOverlaps(
   windowStart,
   windowEnd,
@@ -183,9 +217,13 @@ function bookingOverlaps(
     return false;
   }
 
-  const calendarExclusiveEnd = new Date(calendarEnd);
-  calendarExclusiveEnd.setUTCDate(calendarExclusiveEnd.getUTCDate() + 1);
-  return start < calendarExclusiveEnd && end > calendarStart;
+  /*
+   * Booking dates are inclusive on the calendar, so a
+   * booking that ends on the window start still covers
+   * that day and a booking that starts on the window
+   * end still covers that day.
+   */
+  return start <= calendarEnd && end >= calendarStart;
 }
 
 function toCalendarBooking(booking) {
@@ -193,14 +231,28 @@ function toCalendarBooking(booking) {
   const resident = booking?.resident;
   const plannedEnd = String(booking?.endedAt ?? "").slice(0, 10);
   const checkedOutAt = booking?.checkedOutAt ? String(booking.checkedOutAt).slice(0, 10) : "";
+  const homeLeaves = Array.isArray(booking?.homeLeaves) ? booking.homeLeaves : [];
+  const activeHomeLeave =
+    homeLeaves.find((leave) =>
+      ["ACTIVE", "UPCOMING"].includes(String(leave?.status).toUpperCase())
+    ) ?? homeLeaves[0] ?? null;
   const activeStay = ["IN_HOUSE", "OVERDUE"].includes(booking?.status);
   const overdue = (activeStay || booking?.status === "CHECKED_OUT") && plannedEnd < (checkedOutAt || todayString)
     ? Math.max(1, dayCount(plannedEnd, checkedOutAt || todayString) + 1)
     : 0;
   const isOverdue = activeStay && plannedEnd < todayString;
-  const calendarEnd = overdue
-    ? addDays(checkedOutAt || todayString, 1)
-    : plannedEnd;
+  /*
+   * The end date is the last booked day. An overdue
+   * stay is extended through today, while a stay that
+   * was checked out releases the remaining planned
+   * days from the actual check-out date so they become
+   * available for new bookings.
+   */
+  const calendarEnd = isOverdue
+    ? todayString
+    : booking?.status === "CHECKED_OUT" && checkedOutAt
+      ? checkedOutAt
+      : plannedEnd;
   return {
     ...booking,
     status: isOverdue ? "OVERDUE" : booking?.status,
@@ -210,19 +262,27 @@ function toCalendarBooking(booking) {
     room: bed?.room?.name ?? "",
     guest: {
       name: resident?.fullName ?? "Unknown resident",
+      company: resident?.company ?? "",
       gender: resident?.gender ?? "",
       country: resident?.nationality ?? "",
       site: bed?.room?.floor?.location?.site?.name ?? "",
       dept: resident?.department ?? "",
       meal_type: resident?.mealType ?? "",
-      email: resident?.user?.email ?? "",
+      email: resident?.email ?? "",
       phone: resident?.phone ?? "",
     },
     booked_at: booking?.createdAt ? String(booking.createdAt).slice(0, 10) : "",
     started_at: String(booking?.startedAt ?? "").slice(0, 10),
     ended_at: calendarEnd,
-    planned_ended_at: plannedEnd,
+    /*
+     * The tooltip derives the duration as the difference
+     * between start and end, so add the inclusive end day.
+     */
+    planned_ended_at: addDays(calendarEnd, 1),
     display_ended_at: checkedOutAt || (isOverdue ? todayString : plannedEnd),
+    home_leave_started_at: activeHomeLeave?.startedAt
+      ? String(activeHomeLeave.startedAt).slice(0, 10)
+      : "",
   };
 }
 
@@ -376,6 +436,34 @@ export default function CalendarView() {
   }, [rangeStart, windowEnd]);
 
   /*
+   * One month label spans every day of its month
+   */
+  const monthGroups = useMemo(() => {
+    const groups = [];
+
+    dates.forEach((date) => {
+      const key = `${date.getUTCFullYear()}-${date.getUTCMonth()}`;
+      const current = groups[groups.length - 1];
+
+      if (current?.key === key) {
+        current.count += 1;
+        return;
+      }
+
+      groups.push({
+        key,
+        count: 1,
+        label: `${date.toLocaleDateString("en-US", {
+          month: "long",
+          timeZone: "UTC",
+        })} (${date.getUTCFullYear()})`,
+      });
+    });
+
+    return groups;
+  }, [dates]);
+
+  /*
    * The From filter anchors the left edge of the
    * visible range; the To filter anchors the right
    * edge. Without this the calendar would keep its
@@ -448,8 +536,14 @@ export default function CalendarView() {
         const bookingParams = {
           ...searchParams,
           ...(bookingStatusFilter ? { status: bookingStatusFilter } : {}),
+          /*
+           * The end date is inclusive on the calendar, so
+           * look one day back to also fetch a booking that
+           * ends exactly on the first rendered day.
+           */
           overlapStart: `${
-            isExtension ? extensionStart : rangeStart
+            addDays(isExtension ? extensionStart : rangeStart, -1) ||
+            (isExtension ? extensionStart : rangeStart)
           }T00:00:00.000Z`,
           overlapEnd: `${
             isExtension ? extensionEnd : addDays(windowEnd, 1)
@@ -586,7 +680,7 @@ export default function CalendarView() {
 
       const to = Math.min(
         lastIndex,
-        dayCount(rangeStart, end) - 1
+        dayCount(rangeStart, end)
       );
 
       if (to < from) return;
@@ -914,16 +1008,32 @@ export default function CalendarView() {
     const location = bed.room?.floor?.location;
     return location?.id ? [location.id, location] : null;
   }).filter(Boolean)).values()].sort((a, b) => a.name.localeCompare(b.name)), [beds]);
+
+  /*
+   * Never render every location and floor at once. The
+   * calendar always maps the first location and its first
+   * floor until another one is picked through the filters.
+   */
+  const activeLocationId = locations.some((location) => location.id === selectedLocation)
+    ? selectedLocation
+    : locations[0]?.id ?? "";
+
   const floors = useMemo(() => [...new Map(beds.map((bed) => {
     const floor = bed.room?.floor;
-    return floor?.id && (!selectedLocation || floor.location?.id === selectedLocation)
+    return floor?.id && (!activeLocationId || floor.location?.id === activeLocationId)
       ? [floor.id, floor] : null;
-  }).filter(Boolean)).values()].sort((a, b) => (a.floorNumber ?? 0) - (b.floorNumber ?? 0)), [beds, selectedLocation]);
-  const activeLocationName = locations.find((location) => location.id === selectedLocation)?.name ?? "All locations";
-  const activeFloorName = floors.find((floor) => floor.id === selectedFloor)?.name ?? "All floors";
+  }).filter(Boolean)).values()].sort((a, b) => (a.floorNumber ?? 0) - (b.floorNumber ?? 0)), [beds, activeLocationId]);
+
+  const activeFloorId = floors.some((floor) => floor.id === selectedFloor)
+    ? selectedFloor
+    : floors[0]?.id ?? "";
+
+  const activeLocationName = locations.find((location) => location.id === activeLocationId)?.name ?? "No location";
+  const activeFloorName = floors.find((floor) => floor.id === activeFloorId)?.name ?? "No floor";
+
   const activeBeds = useMemo(() => beds.filter((bed) =>
-    (!selectedLocation || bed.room?.floor?.location?.id === selectedLocation) &&
-    (!selectedFloor || bed.room?.floor?.id === selectedFloor) &&
+    (!activeLocationId || bed.room?.floor?.location?.id === activeLocationId) &&
+    (!activeFloorId || bed.room?.floor?.id === activeFloorId) &&
     (statusFilter !== "ALLOCATED" || Boolean(bed.room?.allocation)) &&
     (statusFilter !== "HOME_LEAVE" || homeLeaveBedIds.has(bed.id))
   ).sort((a, b) => {
@@ -932,7 +1042,7 @@ export default function CalendarView() {
     const floorOrder = (a.room?.floor?.floorNumber ?? 0) - (b.room?.floor?.floorNumber ?? 0);
     if (floorOrder) return floorOrder;
     return (a.room?.name ?? "").localeCompare(b.room?.name ?? "") || (a.name ?? "").localeCompare(b.name ?? "");
-  }), [beds, selectedLocation, selectedFloor, statusFilter, homeLeaveBedIds]);
+  }), [beds, activeLocationId, activeFloorId, statusFilter, homeLeaveBedIds]);
 
   /*
    * Calculate booking position
@@ -947,14 +1057,14 @@ export default function CalendarView() {
     const calendarStart =
       parseDate(rangeStart);
 
-    const calendarExclusiveEnd =
-      parseDate(addDays(windowEnd, 1));
+    const calendarEnd =
+      parseDate(windowEnd);
 
     if (
       !bookingStart ||
       !bookingEnd ||
       !calendarStart ||
-      !calendarExclusiveEnd
+      !calendarEnd
     ) {
       return {
         left: 0,
@@ -963,7 +1073,8 @@ export default function CalendarView() {
     }
 
     /*
-     * Clamp booking to calendar window
+     * Clamp booking to calendar window. The end date
+     * is the last booked day, so it is inclusive.
      */
     const effectiveStart =
       bookingStart < calendarStart
@@ -971,8 +1082,8 @@ export default function CalendarView() {
         : bookingStart;
 
     const effectiveEnd =
-      bookingEnd > calendarExclusiveEnd
-        ? calendarExclusiveEnd
+      bookingEnd > calendarEnd
+        ? calendarEnd
         : bookingEnd;
 
     const left =
@@ -982,10 +1093,10 @@ export default function CalendarView() {
       ) * DAY_WIDTH;
 
     const width = Math.max(
-      dayCount(
+      (dayCount(
         effectiveStart,
         effectiveEnd
-      ) * DAY_WIDTH,
+      ) + 1) * DAY_WIDTH,
       DAY_WIDTH
     );
 
@@ -1139,11 +1250,16 @@ export default function CalendarView() {
         const row = target?.closest("[data-bed-id]");
         if (row) move.destinationBedId = row.dataset.bedId;
         move.dayOffset = Math.round((event.clientX - move.startX) / DAY_WIDTH);
+        const preview = clampMovePreview(
+          calendarRef.current,
+          event.clientX - move.grabOffsetX,
+          event.clientY - move.grabOffsetY,
+          move.width
+        );
         setBookingMovePreview((previous) => previous
           ? {
               ...previous,
-              left: event.clientX - move.grabOffsetX,
-              top: event.clientY - move.grabOffsetY,
+              ...preview,
             }
           : previous);
         return;
@@ -1232,7 +1348,7 @@ export default function CalendarView() {
         const conflicts = await loadAllPages("/api/booking", "page", "limit", {
           bedId: destinationBed.id,
           overlapStart: `${startedAt}T00:00:00.000Z`,
-          overlapEnd: `${endedAt}T00:00:00.000Z`,
+          overlapEnd: `${addDays(endedAt, 1)}T00:00:00.000Z`,
         });
         const conflict = conflicts.find((booking) =>
           booking.id !== move.booking.id &&
@@ -1307,7 +1423,7 @@ export default function CalendarView() {
       started_at:
         startedAt.toISOString().slice(0, 10),
       ended_at:
-        addDays(endedAt.toISOString().slice(0, 10), 1),
+        endedAt.toISOString().slice(0, 10),
     });
   }, [dates, hasBookedDay, activeBeds, rangeStart]);
 
@@ -1363,9 +1479,12 @@ export default function CalendarView() {
     };
     setBookingMovePreview({
       booking,
-      width: rect.width,
-      left: rect.left,
-      top: rect.top,
+      ...clampMovePreview(
+        calendarRef.current,
+        rect.left,
+        rect.top,
+        rect.width
+      ),
     });
   };
 
@@ -1514,18 +1633,16 @@ export default function CalendarView() {
         <div className="calendar-filters__dates calendar-filters__locations">
           <label className="calendar-date-filter">
             <span>Location</span>
-            <select value={selectedLocation} onChange={(event) => {
+            <select value={activeLocationId} onChange={(event) => {
               setSelectedLocation(event.target.value);
               setSelectedFloor("");
             }}>
-              <option value="">All locations</option>
               {locations.map((location) => <option key={location.id} value={location.id}>{location.name}</option>)}
             </select>
           </label>
           <label className="calendar-date-filter">
             <span>Floor</span>
-            <select value={selectedFloor} onChange={(event) => setSelectedFloor(event.target.value)}>
-              <option value="">All floors</option>
+            <select value={activeFloorId} onChange={(event) => setSelectedFloor(event.target.value)}>
               {floors.map((floor) => <option key={floor.id} value={floor.id}>{floor.name}</option>)}
             </select>
           </label>
@@ -1633,33 +1750,49 @@ export default function CalendarView() {
                 DAY_WIDTH,
             }}
           >
-            {dates.map((date) => (
-              <div
-                key={date.toISOString()}
-                className={`calendar-date ${
-                  isWeekend(date)
-                    ? "is-weekend"
-                    : ""
-                }`}
-                style={{
-                  width: DAY_WIDTH,
-                }}
-              >
-                <span>
-                  {date.toLocaleDateString(
-                    "en-US",
-                    {
-                      weekday: "short",
-                      timeZone: "UTC",
-                    }
-                  )}
-                </span>
+            <div className="calendar-months">
+              {monthGroups.map((group) => (
+                <div
+                  key={group.key}
+                  className="calendar-month"
+                  style={{
+                    width: group.count * DAY_WIDTH,
+                  }}
+                >
+                  <span>{group.label}</span>
+                </div>
+              ))}
+            </div>
 
-                <strong>
-                  {date.getUTCDate()}
-                </strong>
-              </div>
-            ))}
+            <div className="calendar-days">
+              {dates.map((date) => (
+                <div
+                  key={date.toISOString()}
+                  className={`calendar-date ${
+                    isWeekend(date)
+                      ? "is-weekend"
+                      : ""
+                  }`}
+                  style={{
+                    width: DAY_WIDTH,
+                  }}
+                >
+                  <span>
+                    {date.toLocaleDateString(
+                      "en-US",
+                      {
+                        weekday: "short",
+                        timeZone: "UTC",
+                      }
+                    )}
+                  </span>
+
+                  <strong>
+                    {date.getUTCDate()}
+                  </strong>
+                </div>
+              ))}
+            </div>
           </div>
 
         </div>
@@ -1698,8 +1831,81 @@ export default function CalendarView() {
                       String(booking.status).toUpperCase() === "HOME_LEAVE"
                   )
                 : null;
-              const homeLeaveResident =
-                homeLeaveBooking?.guest?.name || "Unknown resident";
+              const homeLeaveResident = guestBadgeLabel(
+                homeLeaveBooking,
+                "Unknown resident"
+              );
+              const homeLeaveCheckInDate = homeLeaveBooking?.started_at || "";
+              const homeLeaveStartDate = homeLeaveBooking?.home_leave_started_at || "";
+              const homeLeaveCheckInMarkerLeft = getDateMarkerLeft(
+                homeLeaveCheckInDate,
+                rangeStart,
+                dates.length
+              );
+              const homeLeaveStartMarkerLeft = getDateMarkerLeft(
+                homeLeaveStartDate,
+                rangeStart,
+                dates.length
+              );
+              const sameHomeLeaveMarker =
+                homeLeaveCheckInMarkerLeft !== null &&
+                homeLeaveCheckInMarkerLeft === homeLeaveStartMarkerLeft;
+              const inHouseHomeLeaveMarkers = roomBookings
+                .filter(
+                  (booking) =>
+                    String(booking.status).toUpperCase() === "IN_HOUSE"
+                )
+                .flatMap((booking) =>
+                  (Array.isArray(booking.homeLeaves) ? booking.homeLeaves : [])
+                    .flatMap((leave, leaveIndex) => {
+                      if (String(leave?.status).toUpperCase() === "CANCELLED") {
+                        return [];
+                      }
+
+                      const markerKey =
+                        leave?.id || `${booking.id}-${leaveIndex}`;
+                      const markers = [];
+                      const leaveStartDate = leave?.startedAt
+                        ? String(leave.startedAt).slice(0, 10)
+                        : "";
+                      const leaveStartLeft = getDateMarkerLeft(
+                        leaveStartDate,
+                        rangeStart,
+                        dates.length
+                      );
+
+                      if (leaveStartLeft !== null) {
+                        markers.push({
+                          key: `${markerKey}-out`,
+                          type: "leave",
+                          label: "LEFT FOR LEAVE",
+                          date: leaveStartDate,
+                          left: leaveStartLeft,
+                        });
+                      }
+
+                      const returnedDate = leave?.returnedAt
+                        ? String(leave.returnedAt).slice(0, 10)
+                        : "";
+                      const returnedLeft = getDateMarkerLeft(
+                        returnedDate,
+                        rangeStart,
+                        dates.length
+                      );
+
+                      if (returnedLeft !== null) {
+                        markers.push({
+                          key: `${markerKey}-in`,
+                          type: "return",
+                          label: "RETURNED",
+                          date: returnedDate,
+                          left: returnedLeft,
+                        });
+                      }
+
+                      return markers;
+                    })
+                );
 
               const groupName = `${bed.room?.floor?.location?.name ?? "Unassigned location"} · ${bed.room?.floor?.name ?? "Unassigned floor"}`;
               const allocation = bed.room?.allocation;
@@ -1816,13 +2022,35 @@ export default function CalendarView() {
                           left: 0,
                           width: dates.length * DAY_WIDTH,
                         }}
-                        title={`Home leave · ${homeLeaveResident}`}
-                        aria-label={`Home leave: ${homeLeaveResident}`}
+                        title={`Home leave · ${homeLeaveResident}${homeLeaveCheckInDate ? ` · Checked in ${homeLeaveCheckInDate}` : ""}${homeLeaveStartDate ? ` · Leave started ${homeLeaveStartDate}` : ""}`}
+                        aria-label={`Home leave: ${homeLeaveResident}${homeLeaveCheckInDate ? `, checked in ${homeLeaveCheckInDate}` : ""}${homeLeaveStartDate ? `, leave started ${homeLeaveStartDate}` : ""}`}
                       >
                         <div className="booking-home-leave__label">
                           <div className="booking-block__name">{homeLeaveResident}</div>
                           <div className="booking-block__status">HOME LEAVE</div>
                         </div>
+                      </div>
+                    )}
+
+                    {homeLeaveBooking && homeLeaveCheckInMarkerLeft !== null && (
+                      <div
+                        className={`calendar-home-leave-marker calendar-home-leave-marker--checkin${sameHomeLeaveMarker ? " calendar-home-leave-marker--combined" : ""}`}
+                        style={{ left: Math.max(0, Math.min(homeLeaveCheckInMarkerLeft - 31, dates.length * DAY_WIDTH - 64)) }}
+                        title={`${sameHomeLeaveMarker ? "Checked in and leave started" : "Checked in"} · ${homeLeaveCheckInDate}`}
+                      >
+                        <span>{sameHomeLeaveMarker ? "CHECK IN + OUT" : "CHECK IN"}</span>
+                        <small>{homeLeaveCheckInDate}</small>
+                      </div>
+                    )}
+
+                    {homeLeaveBooking && homeLeaveStartMarkerLeft !== null && !sameHomeLeaveMarker && (
+                      <div
+                        className="calendar-home-leave-marker calendar-home-leave-marker--leave"
+                        style={{ left: Math.max(0, Math.min(homeLeaveStartMarkerLeft - 31, dates.length * DAY_WIDTH - 64)) }}
+                        title={`Leave started · ${homeLeaveStartDate}`}
+                      >
+                        <span>LEFT FOR LEAVE</span>
+                        <small>{homeLeaveStartDate}</small>
                       </div>
                     )}
 
@@ -1869,21 +2097,34 @@ export default function CalendarView() {
                             }
                           >
 
-                            <div className="booking-block__name">
-                              {booking?.guest?.name ||
-                                "Unknown Guest"}
-                            </div>
+                            <div className="booking-block__label">
+                              <div className="booking-block__name">
+                                {guestBadgeLabel(booking)}
+                              </div>
 
-                            <div className="booking-block__status">
-                              {statusLabel(
-                                booking?.status
-                              )}
+                              <div className="booking-block__status">
+                                {statusLabel(
+                                  booking?.status
+                                )}
+                              </div>
                             </div>
 
                           </div>
                         );
                       }
                     )}
+
+                    {inHouseHomeLeaveMarkers.map((marker) => (
+                      <div
+                        key={marker.key}
+                        className={`calendar-home-leave-marker calendar-home-leave-marker--${marker.type} calendar-home-leave-marker--in-house`}
+                        style={{ left: Math.max(0, Math.min(marker.left - 31, dates.length * DAY_WIDTH - 64)) }}
+                        title={`${marker.label === "RETURNED" ? "Returned" : "Left for leave"} · ${marker.date}`}
+                      >
+                        {marker.label}
+                        <small>{marker.date}</small>
+                      </div>
+                    ))}
 
                   </div>
 
@@ -1917,7 +2158,7 @@ export default function CalendarView() {
           }}
           aria-hidden="true"
         >
-          <div className="booking-block__name">{bookingMovePreview.booking.guest?.name || "Unknown Guest"}</div>
+          <div className="booking-block__name">{guestBadgeLabel(bookingMovePreview.booking)}</div>
           <div className="booking-block__status">{statusLabel(bookingMovePreview.booking.status)}</div>
         </div>
       )}
@@ -1948,7 +2189,7 @@ export default function CalendarView() {
             </div>
             <div className="modal__form">
               <p>Move {bookingMoveDraft.booking.guest?.name || "this booking"} to {bookingMoveDraft.bed.room?.name} / {bookingMoveDraft.bed.name}?</p>
-              <p>{bookingMoveDraft.startedAt} to {addDays(bookingMoveDraft.endedAt, -1)}</p>
+              <p>{bookingMoveDraft.startedAt} to {bookingMoveDraft.endedAt}</p>
               {bookingMoveError && <p className="error-text" role="alert">{bookingMoveError}</p>}
               <div className="modal__actions">
                 <button type="button" className="btn btn-neutral" disabled={isSavingBookingMove} onClick={() => setBookingMoveDraft(null)}>Cancel</button>

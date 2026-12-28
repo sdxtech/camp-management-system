@@ -182,7 +182,7 @@ export default function ResidentDetails() {
 
   const details = resident
     ? [
-        { label: "Email", value: resident.user?.email },
+        { label: "Email", value: resident.email },
         { label: "Phone", value: resident.phone },
         {
           label: "Gender",
@@ -278,10 +278,6 @@ export default function ResidentDetails() {
                   <dd>{resident.site?.name || "-"}</dd>
                 </div>
 
-                <div className="resident-profile__item">
-                  <dt>Account Status</dt>
-                  <dd>{resident.user?.isActive ? "Active" : "Inactive"}</dd>
-                </div>
               </dl>
             </section>
 
@@ -352,8 +348,8 @@ export default function ResidentDetails() {
                             <th>Room</th>
                             <th>Location</th>
                             <th>Booked On</th>
-                            <th>Check-in</th>
-                            <th>Check-out</th>
+                            <th>Booking Start Date</th>
+                            <th>Booking End Date</th>
                             <th>Nights</th>
                             <th>Status</th>
                             <th>Notes</th>
@@ -423,7 +419,7 @@ export default function ResidentDetails() {
                         <tr>
                           <th>Booking</th>
                           <th>Room</th>
-                          <th>Start Date</th>
+                          <th>Leave Start Date</th>
                           <th>Returned On</th>
                           <th>Status</th>
                           <th>Reason</th>

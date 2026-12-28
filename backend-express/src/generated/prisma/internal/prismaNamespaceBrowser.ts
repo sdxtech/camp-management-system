@@ -113,6 +113,7 @@ export const SiteScalarFieldEnum = {
   name: 'name',
   code: 'code',
   description: 'description',
+  timezone: 'timezone',
   createdAt: 'createdAt',
   updatedAt: 'updatedAt'
 } as const
@@ -251,8 +252,8 @@ export type RoomAllocationScalarFieldEnum = (typeof RoomAllocationScalarFieldEnu
 
 export const ResidentScalarFieldEnum = {
   id: 'id',
-  userId: 'userId',
   siteId: 'siteId',
+  email: 'email',
   fullName: 'fullName',
   phone: 'phone',
   gender: 'gender',

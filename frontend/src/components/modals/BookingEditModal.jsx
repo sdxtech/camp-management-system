@@ -53,8 +53,8 @@ export default function BookingEditModal({ booking, onClose, onUpdated }) {
     }
     return list.map((resident) => ({
       value: resident.id,
-      label: resident.user?.email
-        ? `${resident.fullName} · ${resident.user.email}`
+      label: resident.email
+        ? `${resident.fullName} · ${resident.email}`
         : resident.fullName,
     }));
   }, [booking.resident, residents]);
@@ -78,7 +78,7 @@ export default function BookingEditModal({ booking, onClose, onUpdated }) {
       return;
     }
     if (values.startedAt >= values.endedAt) {
-      setError("The end date must be after the start date.");
+      setError("The end date must be after the booking start date.");
       return;
     }
 

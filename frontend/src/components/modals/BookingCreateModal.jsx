@@ -204,8 +204,8 @@ export default function BookingCreateModal({ onClose, onCreated, initialValues, 
     () =>
       residents.map((resident) => ({
         value: resident.id,
-        label: resident.user?.email
-          ? `${resident.fullName} · ${resident.user.email}`
+        label: resident.email
+          ? `${resident.fullName} · ${resident.email}`
           : resident.fullName,
       })),
     [residents],
@@ -300,7 +300,7 @@ export default function BookingCreateModal({ onClose, onCreated, initialValues, 
         ]
       : [
           { label: "Full Name", value: selectedResident?.fullName },
-          { label: "Email", value: selectedResident?.user?.email },
+          { label: "Email", value: selectedResident?.email },
           { label: "Phone", value: selectedResident?.phone },
           { label: "Gender", value: genderLabel },
           { label: "Nationality", value: selectedResident?.nationality },
@@ -316,8 +316,8 @@ export default function BookingCreateModal({ onClose, onCreated, initialValues, 
     { label: "Floor", value: floorLabel },
     { label: "Room", value: selectedBed?.room?.name },
     { label: "Bed", value: selectedBed?.name },
-    { label: "Start Date", value: values.startedAt },
-    { label: "End Date", value: effectiveEndedAt },
+    { label: "Booking Start Date", value: values.startedAt },
+    { label: "Booking End Date", value: effectiveEndedAt },
     { label: "Open-ended", value: noEndDate ? "Yes" : "No" },
     { label: "Notes", value: values.notes.trim() },
   ];
@@ -421,7 +421,6 @@ export default function BookingCreateModal({ onClose, onCreated, initialValues, 
     if (residentMode === "new") {
       if (
         !newResident.fullName.trim() ||
-        !newResident.email.trim() ||
         !newResident.gender ||
         !newResident.siteId 
        
@@ -442,7 +441,7 @@ export default function BookingCreateModal({ onClose, onCreated, initialValues, 
       Number.isNaN(endedAt.getTime()) ||
       startedAt >= endedAt
     ) {
-      return "The end date must be after the start date.";
+      return "The booking end date must be after the booking start date.";
     }
 
     if (!values.bedId) {
@@ -713,7 +712,7 @@ export default function BookingCreateModal({ onClose, onCreated, initialValues, 
                       label: "Full Name",
                       type: "text",
                       placeholder: "Full name",
-                      required: true,
+                      required: false,
                     }}
                     value={newResident.fullName}
                     onChange={handleNewResidentChange}
@@ -725,7 +724,7 @@ export default function BookingCreateModal({ onClose, onCreated, initialValues, 
                       label: "Email",
                       type: "email",
                       placeholder: "Email address",
-                      required: true,
+                      required: false,
                     }}
                     value={newResident.email}
                     onChange={handleNewResidentChange}
@@ -861,7 +860,7 @@ export default function BookingCreateModal({ onClose, onCreated, initialValues, 
               <ModalField
                 field={{
                   name: "startedAt",
-                  label: "Start Date",
+                  label: "Booking Start Date",
                   type: "date",
                   required: true,
                 }}
@@ -872,7 +871,7 @@ export default function BookingCreateModal({ onClose, onCreated, initialValues, 
               <ModalField
                 field={{
                   name: "endedAt",
-                  label: "End Date",
+                  label: "Booking End Date",
                   type: noEndDate ? "text" : "date",
                   required: true,
                   readOnly: noEndDate,
@@ -884,7 +883,7 @@ export default function BookingCreateModal({ onClose, onCreated, initialValues, 
 
               <label
                 className={`modal__checkbox${values.startedAt ? "" : " is-disabled"}`}
-                title={values.startedAt ? undefined : "Select a start date first"}
+                title={values.startedAt ? undefined : "Select a booking start date first"}
               >
                 <input
                   type="checkbox"
@@ -895,7 +894,7 @@ export default function BookingCreateModal({ onClose, onCreated, initialValues, 
                   }
                 />
                 <span>
-                  No end booking (ends one year after the start date)
+                  No end booking (ends one year after the booking start date)
                 </span>
               </label>
 

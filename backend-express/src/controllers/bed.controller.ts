@@ -280,7 +280,7 @@ export async function listBeds(req: AuthRequest, res: Response) {
             orderBy: { startedAt: isSingleDateStatusQuery ? "asc" : "desc" },
             take: 1,
             include: {
-              resident: { include: { user: { select: { email: true } } } },
+              resident: true,
               homeLeaves: { orderBy: { startedAt: "desc" } },
               complaints: { orderBy: { createdAt: "desc" } },
               events: { orderBy: { createdAt: "desc" } },
@@ -288,6 +288,7 @@ export async function listBeds(req: AuthRequest, res: Response) {
           },
           room: {
             include: {
+              _count: { select: { beds: true } },
               allocation: {
                 select: {
                   id: true,
@@ -718,8 +719,11 @@ export async function exportBedsToExcel(req: AuthRequest, res: Response) {
             : { status: { in: ["CONFIRMED", "IN_HOUSE", "HOME_LEAVE"] } },
           orderBy: { startedAt: dateStart ? "asc" : "desc" },
           include: {
-            resident: {
-              include: { user: { select: { email: true } } },
+            resident: true,
+            homeLeaves: {
+              where: { status: "ACTIVE" },
+              orderBy: { startedAt: "desc" },
+              take: 1,
             },
           },
         },
@@ -808,12 +812,16 @@ export async function exportBedsToExcel(req: AuthRequest, res: Response) {
         "Company": booking?.resident.company ?? "",
         "Department": booking?.resident.department ?? "",
         "Title": booking?.resident.title ?? "",
-        "Email": booking?.resident.user.email ?? "",
+        "Email": booking?.resident.email ?? "",
         "Phone": booking?.resident.phone ?? "",
-        "Start Date": formatTimestapWithoutHours(booking?.startedAt) ?? "",
-        "End Date": formatTimestapWithoutHours(booking?.endedAt) ?? "",
+        "Booking Start Date": formatTimestapWithoutHours(booking?.startedAt) ?? "",
+        "Booking End Date": formatTimestapWithoutHours(booking?.endedAt) ?? "",
         "Checked In At": formatTimestamp(booking?.checkedInAt),
-        "Checked Out At": formatTimestamp(booking?.checkedOutAt),
+        "Checked Out At/Leave Started At": formatTimestamp(
+          booking?.status === "HOME_LEAVE"
+            ? booking.homeLeaves[0]?.startedAt
+            : booking?.checkedOutAt,
+        ),
         "Allocation Purpose": allocation?.purpose ?? "",
         "Allocation Description": allocation?.description ?? "",
         "Allocation Notes": allocation?.notes ?? "",
@@ -828,7 +836,7 @@ export async function exportBedsToExcel(req: AuthRequest, res: Response) {
       { wch: 20 }, { wch: 14 }, { wch: 12 }, { wch: 14 }, { wch: 10 },
       { wch: 20 }, { wch: 16 }, { wch: 24 }, { wch: 18 }, { wch: 14 },
       { wch: 12 }, { wch: 24 }, { wch: 20 }, { wch: 20 }, { wch: 28 },
-      { wch: 20 }, { wch: 16 }, { wch: 16 }, { wch: 16 }, { wch: 16 },
+      { wch: 20 }, { wch: 16 }, { wch: 32 }, { wch: 16 }, { wch: 16 },
       { wch: 24 }, { wch: 32 }, { wch: 32 }, { wch: 16 },
     ];
     XLSX.utils.book_append_sheet(workbook, worksheet, "Beds");
