@@ -383,6 +383,7 @@ export default function CalendarView() {
   const lastXRef = useRef(0);
   const tooltipRef = useRef(null);
   const tooltipAnchorRef = useRef(null);
+  const tooltipPointerRef = useRef(null);
   const blockedTimerRef = useRef(null);
   const loadedRangeRef = useRef(null);
   const pendingScrollAdjustRef = useRef(0);
@@ -587,8 +588,7 @@ export default function CalendarView() {
             }
           });
           setBeds([...bedMap.values()].filter(
-            (bed) => bed.isActive !== false &&
-              (bed.room?.isBookable !== false || Boolean(bed.room?.allocation)),
+            (bed) => bed.isActive !== false,
           ));
           setBookings(normalizedBookings);
           setOccupancyBookings(normalizedOccupancy);
@@ -638,6 +638,7 @@ export default function CalendarView() {
 
     beds.forEach((bed) => {
       if (
+        bed.room?.isBookable !== false &&
         !bed.room?.allocation &&
         String(bed.status).toUpperCase() !== "HOME_LEAVE"
       ) {
@@ -921,9 +922,10 @@ export default function CalendarView() {
    *
    * The tooltip is rendered as a fixed overlay
    * outside the scroll container so it is never
-   * clipped. It flips below the booking when
-   * there is not enough room above and is
-   * clamped horizontally inside the viewport.
+   * clipped. It is centered over the cursor
+   * horizontally, flips below the booking when
+   * there is not enough room above, and is
+   * clamped inside the viewport.
    */
   const updateTooltipPosition = useCallback(() => {
     const node = tooltipRef.current;
@@ -931,12 +933,46 @@ export default function CalendarView() {
 
     if (!node || !anchor) return;
 
+    const rect = anchor.getBoundingClientRect();
+    const pointerX = tooltipPointerRef.current?.x;
+    const anchorBox = {
+      top: rect.top,
+      bottom: rect.bottom,
+      left: pointerX ?? rect.left,
+      width: pointerX === undefined ? rect.width : 0,
+    };
+
     setTooltipPosition(
       getTooltipPosition(
-        anchor.getBoundingClientRect(),
+        anchorBox,
         node.getBoundingClientRect(),
       ),
     );
+  }, []);
+
+  const handleTooltipEnter = useCallback((booking, event) => {
+    tooltipAnchorRef.current = event.currentTarget;
+    tooltipPointerRef.current = {
+      x: event.clientX,
+      y: event.clientY,
+    };
+    setHovered({
+      booking,
+      anchor: event.currentTarget,
+    });
+  }, []);
+
+  const handleTooltipMove = useCallback((event) => {
+    tooltipPointerRef.current = {
+      x: event.clientX,
+      y: event.clientY,
+    };
+    updateTooltipPosition();
+  }, [updateTooltipPosition]);
+
+  const handleTooltipLeave = useCallback(() => {
+    tooltipPointerRef.current = null;
+    setHovered(null);
   }, []);
 
   useLayoutEffect(() => {
@@ -1336,6 +1372,12 @@ export default function CalendarView() {
         if (index >= 0 && index < dates.length) flashBlockedCell(destinationBed.id, index);
         return;
       }
+      if (destinationBed.room?.isBookable === false) {
+        setBookingMoveNotice("This booking can't be moved to this bed because the room is non-bookable.");
+        const index = dayCount(rangeStart, startedAt);
+        if (index >= 0 && index < dates.length) flashBlockedCell(destinationBed.id, index);
+        return;
+      }
       if (String(destinationBed.status).toUpperCase() === "HOME_LEAVE") {
         setBookingMoveNotice("This booking can't be moved to this bed because the resident is on home leave.");
         const index = dayCount(rangeStart, startedAt);
@@ -1431,6 +1473,10 @@ export default function CalendarView() {
     if (!bookingMoveDraft || isSavingBookingMove) return;
     if (bookingMoveDraft.bed?.room?.allocation) {
       setBookingMoveError("This booking can't be moved to this bed because the room is allocated.");
+      return;
+    }
+    if (bookingMoveDraft.bed?.room?.isBookable === false) {
+      setBookingMoveError("This booking can't be moved to this bed because the room is non-bookable.");
       return;
     }
     if (String(bookingMoveDraft.bed?.status).toUpperCase() === "HOME_LEAVE") {
@@ -1720,6 +1766,8 @@ export default function CalendarView() {
           CALENDAR
       ========================== */}
 
+      <div className="calendar-stage">
+
       <div
         className="booking-calendar"
         ref={calendarRef}
@@ -1806,7 +1854,7 @@ export default function CalendarView() {
               Invalid calendar date range.
             </div>
           ) : isLoadingCalendar ? (
-            <div className="calendar-empty">Loading beds and bookings...</div>
+            <div className="calendar-empty" aria-hidden="true" />
           ) : calendarError ? (
             <div className="calendar-empty">{calendarError}</div>
           ) : activeBeds.length === 0 ? (
@@ -1878,7 +1926,7 @@ export default function CalendarView() {
                         markers.push({
                           key: `${markerKey}-out`,
                           type: "leave",
-                          label: "LEFT FOR LEAVE",
+                          label: "CHECK OUT",
                           date: leaveStartDate,
                           left: leaveStartLeft,
                         });
@@ -2013,6 +2061,22 @@ export default function CalendarView() {
                       </div>
                     )}
 
+                    {!allocation && bed.room?.isBookable === false && (
+                      <div
+                        className="booking-block booking-allocated booking-non-bookable"
+                        style={{
+                          left: 0,
+                          width: dates.length * DAY_WIDTH,
+                        }}
+                        title="Non-bookable bed"
+                        aria-label="Non-bookable bed"
+                      >
+                        <div className="booking-allocated__label">
+                          <div className="booking-block__name">NON BOOKABLE</div>
+                        </div>
+                      </div>
+                    )}
+
                     {/* HOME LEAVE */}
 
                     {homeLeaveBooking && (
@@ -2024,6 +2088,14 @@ export default function CalendarView() {
                         }}
                         title={`Home leave · ${homeLeaveResident}${homeLeaveCheckInDate ? ` · Checked in ${homeLeaveCheckInDate}` : ""}${homeLeaveStartDate ? ` · Leave started ${homeLeaveStartDate}` : ""}`}
                         aria-label={`Home leave: ${homeLeaveResident}${homeLeaveCheckInDate ? `, checked in ${homeLeaveCheckInDate}` : ""}${homeLeaveStartDate ? `, leave started ${homeLeaveStartDate}` : ""}`}
+                        onMouseEnter={(event) =>
+                          handleTooltipEnter(
+                            homeLeaveBooking,
+                            event
+                          )
+                        }
+                        onMouseMove={handleTooltipMove}
+                        onMouseLeave={handleTooltipLeave}
                       >
                         <div className="booking-home-leave__label">
                           <div className="booking-block__name">{homeLeaveResident}</div>
@@ -2049,7 +2121,7 @@ export default function CalendarView() {
                         style={{ left: Math.max(0, Math.min(homeLeaveStartMarkerLeft - 31, dates.length * DAY_WIDTH - 64)) }}
                         title={`Leave started · ${homeLeaveStartDate}`}
                       >
-                        <span>LEFT FOR LEAVE</span>
+                        <span>CHECK OUT</span>
                         <small>{homeLeaveStartDate}</small>
                       </div>
                     )}
@@ -2086,15 +2158,10 @@ export default function CalendarView() {
                                 style.width,
                             }}
                             onMouseEnter={(event) =>
-                              setHovered({
-                                booking,
-                                anchor:
-                                  event.currentTarget,
-                              })
+                              handleTooltipEnter(booking, event)
                             }
-                            onMouseLeave={() =>
-                              setHovered(null)
-                            }
+                            onMouseMove={handleTooltipMove}
+                            onMouseLeave={handleTooltipLeave}
                           >
 
                             <div className="booking-block__label">
@@ -2135,6 +2202,15 @@ export default function CalendarView() {
           )}
 
         </div>
+
+      </div>
+
+      {isLoadingCalendar && dates.length > 0 && (
+        <div className="calendar-loading" role="status" aria-live="polite">
+          <i className="bi bi-arrow-repeat app-spinner" aria-hidden="true" />
+          Loading beds and bookings...
+        </div>
+      )}
 
       </div>
 
